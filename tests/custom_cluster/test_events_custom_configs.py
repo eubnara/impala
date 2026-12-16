@@ -1441,6 +1441,36 @@ class TestEventProcessingCustomConfigs(TestEventProcessingCustomConfigsBase):
 
   @CustomClusterTestSuite.with_args(
     catalogd_args="--hms_event_polling_interval_s=0")
+  def test_alter_db_keeps_external_changes(self, unique_database):
+    """IMPALA-16024: Verifies that DDLs on a database in Impala do not overwrite
+    changes made to it in Hive which catalogd has not picked up because the event
+    processor is not active."""
+    self.run_stmt_in_hive("alter database {} set dbproperties ('k1'='v1')"
+        .format(unique_database))
+    self.client.execute("comment on database {} is 'impala comment'"
+        .format(unique_database))
+    hms_db = self.hive_client.get_database(unique_database)
+    assert hms_db.description == 'impala comment'
+    assert hms_db.parameters.get('k1') == 'v1'
+
+    self.run_stmt_in_hive("alter database {} set dbproperties ('k2'='v2')"
+        .format(unique_database))
+    self.client.execute("alter database {} set owner user test_owner"
+        .format(unique_database))
+    hms_db = self.hive_client.get_database(unique_database)
+    assert hms_db.ownerName == 'test_owner'
+    assert hms_db.description == 'impala comment'
+    assert hms_db.parameters.get('k1') == 'v1'
+    assert hms_db.parameters.get('k2') == 'v2'
+
+    # The DDLs also bring the changes made in Hive into the catalog cache.
+    result = self.client.execute("describe database extended {}"
+        .format(unique_database))
+    output = "\n".join(result.data)
+    assert 'k1' in output and 'k2' in output
+
+  @CustomClusterTestSuite.with_args(
+    catalogd_args="--hms_event_polling_interval_s=0")
   def test_ep_delay_metadata_reload_for_insert(self, unique_database):
     """IMPALA-12277: This test verifies that insert operation on a partitioned table
     succeeds if the partition is dropped previously externally with the event processor

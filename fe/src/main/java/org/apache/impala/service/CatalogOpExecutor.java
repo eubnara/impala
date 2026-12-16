@@ -3928,7 +3928,6 @@ public class CatalogOpExecutor {
     }
     Preconditions.checkState(tbl.getSd().getCols().size() > 0,
         "Empty column list given as argument to Catalog.createTable");
-    MetastoreShim.setTableLocation(catalog_.getDb(tbl.getDbName()), tbl);
     return createTable(tbl, params.if_not_exists, params.getCache_op(),
         params.server_name, params.getPrimary_keys(), params.getForeign_keys(),
         wantMinimalResult, response, catalogTimeline);
@@ -4147,6 +4146,7 @@ public class CatalogOpExecutor {
       Pair<Long, org.apache.hadoop.hive.metastore.api.Table> eventIdTblPair = null;
       try (MetaStoreClient msClient = catalog_.getMetaStoreClient(catalogTimeline)) {
         long eventId = getCurrentEventId(msClient, catalogTimeline);
+        MetastoreShim.setTableLocation(msClient.getHiveClient(), newTable);
         if (primaryKeys == null && foreignKeys == null) {
           msClient.getHiveClient().createTable(newTable);
         } else {
@@ -4741,7 +4741,6 @@ public class CatalogOpExecutor {
       createKuduTable(tbl, createTableParams, wantMinimalResult, response,
           catalogTimeline);
     } else {
-      MetastoreShim.setTableLocation(catalog_.getDb(tbl.getDbName()), tbl);
       createTable(tbl, params.if_not_exists, null, params.server_name, null, null,
           wantMinimalResult, response, catalogTimeline);
     }
@@ -7070,6 +7069,26 @@ public class CatalogOpExecutor {
   }
 
   /**
+   * Returns the Database object of 'dbName' loaded from the metastore. DDLs that write
+   * the whole Database object back should start from this instead of the cached one,
+   * which may miss changes made outside of this catalogd.
+   */
+  private Database getDatabaseFromMetastore(String dbName, EventSequence catalogTimeline)
+      throws ImpalaRuntimeException, CatalogException {
+    try (MetaStoreClient msClient = catalog_.getMetaStoreClient(catalogTimeline)) {
+      Database msDb = msClient.getHiveClient().getDatabase(dbName);
+      catalogTimeline.markEvent("Fetched database from Metastore");
+      return msDb;
+    } catch (NoSuchObjectException e) {
+      throw new DatabaseNotFoundException(
+          "Database does not exist in the Hive Metastore: " + dbName);
+    } catch (TException e) {
+      throw new ImpalaRuntimeException(
+          String.format(HMS_RPC_ERROR_FORMAT_STR, "getDatabase"), e);
+    }
+  }
+
+  /**
    * Updates the database object in the metastore.
    */
   private void applyAlterDatabase(Database msDb, EventSequence catalogTimeline)
@@ -8474,7 +8493,7 @@ public class CatalogOpExecutor {
     long newCatalogVersion = catalog_.incrementAndGetCatalogVersion();
     catalog_.getLock().writeLock().unlock();
     try {
-      Database msDb = db.getMetaStoreDb().deepCopy();
+      Database msDb = getDatabaseFromMetastore(db.getName(), catalogTimeline);
       addCatalogServiceIdentifiers(msDb, catalog_.getCatalogServiceId(),
           newCatalogVersion);
       msDb.setDescription(comment);
@@ -8530,7 +8549,7 @@ public class CatalogOpExecutor {
     long newCatalogVersion = catalog_.incrementAndGetCatalogVersion();
     catalog_.getLock().writeLock().unlock();
     try {
-      Database msDb = db.getMetaStoreDb().deepCopy();
+      Database msDb = getDatabaseFromMetastore(db.getName(), catalogTimeline);
       addCatalogServiceIdentifiers(msDb, catalog_.getCatalogServiceId(),
           newCatalogVersion);
       String originalOwnerName = msDb.getOwnerName();

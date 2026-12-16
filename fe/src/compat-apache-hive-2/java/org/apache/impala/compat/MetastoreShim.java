@@ -62,7 +62,6 @@ import org.apache.hadoop.hive.metastore.messaging.json.JSONDropDatabaseMessage;
 import org.apache.impala.catalog.CatalogException;
 import org.apache.impala.catalog.CatalogServiceCatalog;
 import org.apache.impala.catalog.DataSource;
-import org.apache.impala.catalog.Db;
 import org.apache.impala.catalog.HdfsPartition;
 import org.apache.impala.catalog.HdfsTable;
 import org.apache.impala.catalog.Hive2MetastoreShimBase;
@@ -442,19 +441,22 @@ public class MetastoreShim extends Hive2MetastoreShimBase {
   }
 
   /**
-   * Set the default table path for a new table.
+   * Set the default table path for a new table. The database is loaded from the
+   * metastore since the one cached in catalogd may be stale.
    */
-  public static void setTableLocation(Db db, Table tbl) throws ImpalaRuntimeException {
-    Preconditions.checkNotNull(db);
+  public static void setTableLocation(IMetaStoreClient client, Table tbl)
+      throws ImpalaRuntimeException {
+    Preconditions.checkNotNull(client);
     Preconditions.checkNotNull(tbl);
     // Set a valid location of this table using the same rules as the cdp metastore,
     // unless the user specified a path.
+    if (tbl.getSd().getLocation() != null && !tbl.getSd().getLocation().isEmpty()) {
+      return;
+    }
     try {
-      if (tbl.getSd().getLocation() == null || tbl.getSd().getLocation().isEmpty()) {
-        tbl.getSd().setLocation(
-            MetastoreShim.getPathForNewTable(db.getMetaStoreDb(), tbl));
-      }
-    } catch (MetaException e) {
+      tbl.getSd().setLocation(MetastoreShim.getPathForNewTable(
+          client.getDatabase(tbl.getDbName()), tbl));
+    } catch (TException e) {
       throw new ImpalaRuntimeException("setTableLocation", e);
     }
   }
